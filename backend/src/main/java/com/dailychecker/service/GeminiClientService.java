@@ -8,10 +8,12 @@ import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 @Service
 public class GeminiClientService {
-    private static final String ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+    private static final String MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
+    private static final String GENERATE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
 
@@ -21,10 +23,17 @@ public class GeminiClientService {
     }
 
     public void verifyApiKey(String apiKey) {
-        String prompt = "Reply with JSON {\"ok\":true}.";
-        String text = generateText(apiKey, prompt, true);
-        if (text == null || text.isBlank()) {
-            throw new IllegalArgumentException("Gemini key verification failed: empty response");
+        String key = sanitizeApiKey(apiKey);
+        try {
+            restClient.get()
+                    .uri(MODELS_ENDPOINT)
+                    .header("x-goog-api-key", key)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientResponseException e) {
+            throw new IllegalArgumentException("Gemini key verification failed: " + describeError(e));
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Gemini key verification failed: " + safeMessage(e));
         }
     }
 
@@ -33,6 +42,7 @@ public class GeminiClientService {
     }
 
     private String generateText(String apiKey, String prompt, boolean jsonMode) {
+        String key = sanitizeApiKey(apiKey);
         try {
             Map<String, Object> body = new HashMap<>();
             body.put("contents", List.of(Map.of("parts", List.of(Map.of("text", prompt)))));
@@ -40,7 +50,8 @@ public class GeminiClientService {
                 body.put("generationConfig", Map.of("responseMimeType", "application/json"));
             }
             String response = restClient.post()
-                    .uri(ENDPOINT + "?key={key}", apiKey.trim())
+                    .uri(GENERATE_ENDPOINT)
+                    .header("x-goog-api-key", key)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
@@ -58,9 +69,45 @@ public class GeminiClientService {
             return sb.toString().trim();
         } catch (IllegalArgumentException e) {
             throw e;
+        } catch (RestClientResponseException e) {
+            throw new IllegalArgumentException("Gemini API error: " + describeError(e));
         } catch (Exception e) {
-            String msg = e.getMessage() != null ? e.getMessage() : "Gemini request failed";
-            throw new IllegalArgumentException("Gemini API error: " + msg);
+            throw new IllegalArgumentException("Gemini API error: " + safeMessage(e));
         }
+    }
+
+    private String sanitizeApiKey(String apiKey) {
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            throw new IllegalArgumentException("Gemini API key is required");
+        }
+        return apiKey.trim();
+    }
+
+    private String describeError(RestClientResponseException e) {
+        String detail = extractApiMessage(e.getResponseBodyAsString());
+        String status = "HTTP " + e.getStatusCode().value();
+        if (detail == null || detail.isBlank()) {
+            return status;
+        }
+        return status + " " + detail;
+    }
+
+    private String extractApiMessage(String body) {
+        if (body == null || body.isBlank()) return null;
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode message = root.path("error").path("message");
+            if (message.isTextual() && !message.asText().isBlank()) {
+                return message.asText();
+            }
+        } catch (Exception ignored) {
+        }
+        String compact = body.replaceAll("\\s+", " ").trim();
+        return compact.length() > 300 ? compact.substring(0, 300) + "..." : compact;
+    }
+
+    private String safeMessage(Exception e) {
+        String msg = e.getMessage();
+        return (msg == null || msg.isBlank()) ? e.getClass().getSimpleName() : msg;
     }
 }
