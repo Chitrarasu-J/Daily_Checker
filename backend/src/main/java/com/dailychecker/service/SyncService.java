@@ -55,31 +55,46 @@ public class SyncService {
         }
 
         List<TrackerTable> trackers = trackerTableRepository.findAllByUserIdOrderByCreatedAtAsc(user.getId());
+        EmailClassifier configured = classifierFactory.getClassifier(user);
+        String classifierUsed = configured.name().toUpperCase();
         if (trackers.isEmpty()) {
-            return new SyncResultDto(0, 0, classifierFactory.getClassifier(user).name(), "No trackers configured.");
+            return new SyncResultDto(0, classifierUsed, 0, 0, 0, "No trackers configured.", null,
+                    "Fetched 0 emails. No trackers configured.");
         }
 
-        List<GmailService.EmailMessage> messages = gmailService.fetchLast24Hours(accessToken);
-        EmailClassifier classifier = classifierFactory.getClassifier(user);
-        int created = 0;
-        String classifierUsed = classifier.name();
+        List<GmailService.EmailMessage> messages = gmailService.fetchRecentMessages(accessToken);
+        int rawMatches = 0;
+        int entriesSaved = 0;
+        int skippedDuplicates = 0;
+        String warning = null;
+        String error = null;
 
         for (GmailService.EmailMessage msg : messages) {
             for (TrackerTable tracker : trackers) {
                 if (emailEntryRepository.existsByTrackerTableIdAndEmailMessageId(tracker.getId(), msg.messageId())) {
+                    skippedDuplicates++;
                     continue;
                 }
                 Map<String, Object> data = null;
                 try {
-                    data = classifier.classifyAndExtract(tracker, msg, user.getGeminiApiKey());
+                    data = configured.classifyAndExtract(tracker, msg, user.getGeminiApiKey());
                 } catch (Exception e) {
-                    log.warn("Primary classifier failed for user {} tracker {}: {}", user.getId(), tracker.getId(), e.getMessage());
-                    try {
-                        data = classifierFactory.getRuleBased().classifyAndExtract(tracker, msg, null);
-                        classifierUsed = classifier.name() + "+fallback";
-                    } catch (Exception ignored) { }
+                    String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    log.warn("Classifier failed for user {} tracker {}: {}", user.getId(), tracker.getId(), reason);
+                    if ("gemini".equals(configured.name())) {
+                        try {
+                            data = classifierFactory.getRuleBased().classifyAndExtract(tracker, msg, null);
+                            classifierUsed = "RULE_BASED";
+                            warning = "Gemini classification failed; used rule-based fallback. " + reason;
+                        } catch (Exception fallbackError) {
+                            error = "Classifier failed: " + reason;
+                        }
+                    } else {
+                        error = "Classifier failed: " + reason;
+                    }
                 }
                 if (data == null) continue;
+                rawMatches++;
                 EmailEntry entry = new EmailEntry();
                 entry.setTrackerTable(tracker);
                 entry.setUser(user);
@@ -96,13 +111,18 @@ public class SyncService {
                     entry.setExtractedDataJson("{}");
                 }
                 emailEntryRepository.save(entry);
-                created++;
+                entriesSaved++;
             }
         }
 
         user.setLastSyncDate(LocalDate.now(ZoneId.of(user.getTimezone())).toString());
         userRepository.save(user);
-        return new SyncResultDto(messages.size(), created, classifierUsed, "Sync complete");
+        log.info("Sync summary userId={} fetched={} classifiedMatches={} saved={} skippedDuplicates={} classifier={}",
+                user.getId(), messages.size(), rawMatches, entriesSaved, skippedDuplicates, classifierUsed);
+        String message = "Fetched " + messages.size() + " emails → Saved " + entriesSaved + " entries using " + classifierUsed
+                + (skippedDuplicates > 0 ? " (" + skippedDuplicates + " duplicates skipped)" : "")
+                + ".";
+        return new SyncResultDto(messages.size(), classifierUsed, rawMatches, entriesSaved, skippedDuplicates, warning, error, message);
     }
 
     private String resolveAccessToken(User user) {

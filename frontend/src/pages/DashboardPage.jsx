@@ -116,14 +116,22 @@ export default function DashboardPage() {
         return;
       }
       const result = await syncNow();
+      const parts = [
+        `Fetched ${result.emailsFetched ?? 0} emails`,
+        `Saved ${result.entriesSaved ?? 0} entries`,
+        `using ${result.classifierUsed || 'classifier'}`,
+      ];
+      if ((result.skippedDuplicates ?? 0) > 0) parts.push(`${result.skippedDuplicates} duplicates skipped`);
+      const detail = result.error || result.warning;
       setSyncMsg({
-        type: 'success',
-        text: `Synced ${result.fetchedMessages} email${result.fetchedMessages === 1 ? '' : 's'} · ${result.createdEntries} new entr${result.createdEntries === 1 ? 'y' : 'ies'} (${result.classifierUsed}).`,
+        type: result.error ? 'error' : (result.warning ? 'warning' : 'success'),
+        text: `${parts.join(' · ')}.${detail ? ` ${detail}` : ''}`,
       });
       await loadTrackers();
     } catch (err) {
-      const msg = err?.response?.data?.message || 'Sync failed. Check your Gmail connection and try again.';
-      setSyncMsg({ type: 'error', text: msg });
+      const status = err?.response?.status;
+      const msg = err?.response?.data?.message || err?.message || 'Sync failed. Check your Gmail connection and try again.';
+      setSyncMsg({ type: 'error', text: status ? `HTTP ${status} - ${msg}` : msg });
     } finally {
       setSyncing(false);
     }
@@ -262,7 +270,7 @@ export default function DashboardPage() {
         </div>
 
         {syncMsg && (
-          <div className={`mt-5 rounded-lg px-4 py-3 text-sm ring-1 ${syncMsg.type === 'success' ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : 'bg-rose-50 text-rose-800 ring-rose-200'}`}>
+          <div className={`mt-5 rounded-lg px-4 py-3 text-sm ring-1 ${syncMsg.type === 'success' ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : syncMsg.type === 'warning' ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-rose-50 text-rose-800 ring-rose-200'}`}>
             <div className="flex items-start justify-between gap-3">
               <span>{syncMsg.text}</span>
               <button onClick={() => setSyncMsg(null)} className="text-current opacity-60 hover:opacity-100">

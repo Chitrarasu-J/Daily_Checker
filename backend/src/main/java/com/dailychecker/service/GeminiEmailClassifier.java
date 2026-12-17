@@ -6,10 +6,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 @Component
 public class GeminiEmailClassifier implements EmailClassifier {
+    private static final Logger log = LoggerFactory.getLogger(GeminiEmailClassifier.class);
 
     private final GeminiClientService geminiClientService;
     private final ObjectMapper objectMapper;
@@ -42,8 +45,14 @@ public class GeminiEmailClassifier implements EmailClassifier {
             String raw = geminiClientService.classifyAndExtract(geminiApiKey, system, userPrompt);
             String json = extractJson(raw);
             JsonNode root = objectMapper.readTree(json);
-            boolean match = root.path("match").asBoolean(false);
-            if (!match) return null;
+            JsonNode matchNode = root.get("match");
+            boolean match = matchNode != null && !matchNode.isNull() && matchNode.asBoolean(false);
+            if (!match) {
+                return null;
+            }
+            if (root.has("tableId") && !matchesTrackerId(root.get("tableId"), tracker.getId())) {
+                return null;
+            }
             JsonNode dataNode = root.path("data");
             Map<String, Object> data = new LinkedHashMap<>();
             if (dataNode.isObject()) {
@@ -63,7 +72,9 @@ public class GeminiEmailClassifier implements EmailClassifier {
             }
             return data;
         } catch (Exception e) {
-            throw new RuntimeException("Gemini classification failed: " + e.getMessage(), e);
+            String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            log.warn("Gemini classification failed for tracker {}: {}", tracker.getId(), msg);
+            throw new RuntimeException("Gemini classification failed: " + msg, e);
         }
     }
 
@@ -72,17 +83,34 @@ public class GeminiEmailClassifier implements EmailClassifier {
 
     private String safe(String s) { return s == null ? "" : s; }
 
+    private boolean matchesTrackerId(JsonNode node, Long trackerId) {
+        if (node == null || node.isNull() || trackerId == null) return true;
+        if (node.isNumber()) return node.asLong() == trackerId;
+        if (node.isTextual()) {
+            String value = node.asText("").trim();
+            if (value.isEmpty()) return true;
+            try {
+                return Long.parseLong(value) == trackerId;
+            } catch (NumberFormatException ignored) {
+                return trackerId.toString().equals(value);
+            }
+        }
+        return true;
+    }
+
     private String extractJson(String raw) {
         if (raw == null) return "{}";
         String t = raw.trim();
-        if (t.startsWith("```") ) {
-            int first = t.indexOf('{');
-            int last = t.lastIndexOf('}');
-            if (first >= 0 && last > first) return t.substring(first, last + 1);
+        if (t.startsWith("```")) {
+            t = t.replaceFirst("^```(?:json)?\\s*", "");
+            t = t.replaceFirst("\\s*```$", "");
+            t = t.trim();
         }
         int first = t.indexOf('{');
         int last = t.lastIndexOf('}');
-        if (first >= 0 && last > first) return t.substring(first, last + 1);
+        if (first >= 0 && last > first) {
+            return t.substring(first, last + 1);
+        }
         return t;
     }
 }

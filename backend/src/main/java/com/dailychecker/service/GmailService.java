@@ -20,9 +20,9 @@ public class GmailService {
         this.objectMapper = objectMapper;
     }
 
-    public List<EmailMessage> fetchLast24Hours(String accessToken) {
+    public List<EmailMessage> fetchRecentMessages(String accessToken) {
         List<EmailMessage> result = new ArrayList<>();
-        String listUri = BASE + "/messages?q=newer_than:1d&maxResults=50";
+        String listUri = BASE + "/messages?q=newer_than:3d%20-label:spam%20-label:trash&maxResults=50";
         String nextPageToken = null;
         int pages = 0;
         try {
