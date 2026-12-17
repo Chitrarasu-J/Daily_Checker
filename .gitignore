@@ -1,0 +1,14 @@
+backend/.env
+backend/target/
+backend/.idea/
+backend/*.iml
+.env
+.env.*
+!.env.example
+*.env.local
+node_modules/
+frontend/dist/
+*.pem
+*.key
+id_rsa*
+*.log
