@@ -17,8 +17,11 @@ let csrfToken = null;
 const unsafeMethods = new Set(['post', 'put', 'patch', 'delete']);
 
 export async function refreshCsrfToken() {
-  const { data } = await api.get('/api/csrf');
-  csrfToken = data.token;
+  const { data, headers } = await api.get('/api/auth/csrf');
+  csrfToken = data?.token || headers?.['x-xsrf-token'];
+  if (!csrfToken) {
+    throw new Error('CSRF token missing from /api/auth/csrf response');
+  }
   return csrfToken;
 }
 
@@ -30,7 +33,7 @@ api.interceptors.request.use(async (config) => {
   if (!unsafeMethods.has((config.method || 'get').toLowerCase())) {
     return config;
   }
-  if (!csrfToken) {
+  if (!csrfToken || config.skipCsrfRefresh !== true) {
     await refreshCsrfToken();
   }
   config.headers['X-XSRF-TOKEN'] = csrfToken;

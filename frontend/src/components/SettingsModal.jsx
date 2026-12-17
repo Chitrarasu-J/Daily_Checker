@@ -51,8 +51,7 @@ export default function SettingsModal({ open, onClose }) {
       setApiKey('');
       setKeyMsg({ type: 'success', text: 'Gemini key verified and saved securely.' });
     } catch (err) {
-      const msg = err?.response?.data?.message || 'Could not verify the API key.';
-      setKeyMsg({ type: 'error', text: msg });
+      setKeyMsg({ type: 'error', text: getErrorMessage(err, 'Could not verify the API key.') });
     } finally {
       setSavingKey(false);
     }
@@ -67,8 +66,7 @@ export default function SettingsModal({ open, onClose }) {
       await refreshUser();
       setScheduleMsg({ type: 'success', text: 'Schedule saved.' });
     } catch (err) {
-      const msg = err?.response?.data?.message || 'Could not save schedule.';
-      setScheduleMsg({ type: 'error', text: msg });
+      setScheduleMsg({ type: 'error', text: getErrorMessage(err, 'Could not save schedule.') });
     } finally {
       setSavingSchedule(false);
     }
@@ -168,6 +166,16 @@ export default function SettingsModal({ open, onClose }) {
       </div>
     </div>
   );
+}
+
+function getErrorMessage(err, fallback) {
+  const status = err?.response?.status;
+  const data = err?.response?.data;
+  const message = data?.message || data?.error || err?.message;
+  const parts = [];
+  if (status) parts.push(`HTTP ${status}`);
+  if (message && typeof message === 'string') parts.push(message);
+  return parts.length ? parts.join(' - ') : fallback;
 }
 
 function StatusBadge({ ok, label }) {

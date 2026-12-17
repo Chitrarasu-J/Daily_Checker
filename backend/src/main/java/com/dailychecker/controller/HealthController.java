@@ -21,13 +21,14 @@ public class HealthController {
         return Map.of("status", "UP");
     }
 
-    @GetMapping("/api/csrf")
+    @GetMapping({"/api/csrf", "/api/auth/csrf"})
     public Map<String, String> csrf(HttpServletRequest request, HttpServletResponse response) {
         CsrfToken token = csrfTokenRepository.loadToken(request);
         if (token == null) {
             token = csrfTokenRepository.generateToken(request);
             csrfTokenRepository.saveToken(token, request, response);
         }
+        response.setHeader("X-XSRF-TOKEN", token.getToken());
         return Map.of("token", token.getToken());
     }
 }
