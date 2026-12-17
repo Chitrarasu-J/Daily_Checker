@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { getGoogleLoginUrl } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { resetDemoState } from '../demo/demoData';
 
 export default function LoginPage() {
   const { user, loading } = useAuth();
@@ -16,6 +17,12 @@ export default function LoginPage() {
 
   const params = new URLSearchParams(location.search);
   const error = params.get('error');
+
+  const handleTryDemo = () => {
+    resetDemoState();
+    localStorage.setItem('dc_demo_mode', '1');
+    navigate('/dashboard?demo=1');
+  };
 
   return (
     <div className="min-h-screen px-5 py-10 sm:px-8">
@@ -61,6 +68,10 @@ export default function LoginPage() {
                 </svg>
                 Sign in with Google
               </a>
+              <button type="button" onClick={handleTryDemo} className="btn-secondary px-6 py-3 text-base w-full sm:w-auto">
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M5 3l14 9-14 9V3Z"/></svg>
+                Try Live Demo
+              </button>
               <p className="text-xs text-muted max-w-[260px]">Read-only Gmail access. We never send email or modify your inbox.</p>
             </div>
 

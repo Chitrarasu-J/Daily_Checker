@@ -2,12 +2,43 @@ import { createContext, useContext, useEffect, useState, useCallback } from 'rea
 import { fetchMe, logout as apiLogout, refreshCsrfToken, resetCsrfToken } from '../api/client';
 
 const AuthContext = createContext(null);
+const DEMO_KEY = 'dc_demo_mode';
+
+const DEMO_USER = {
+  name: 'Demo Recruiter',
+  email: 'demo@dailychecker.app',
+  gmailConnected: false,
+  geminiConnected: false,
+  syncTime: '07:00',
+  clearTime: '00:00',
+  timezone: 'Asia/Kolkata',
+  demo: true
+};
+
+export function isDemoMode() {
+  return localStorage.getItem(DEMO_KEY) === '1';
+}
+
+export function enableDemoMode() {
+  localStorage.setItem(DEMO_KEY, '1');
+}
+
+export function disableDemoMode() {
+  localStorage.removeItem(DEMO_KEY);
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [demoMode, setDemoMode] = useState(isDemoMode());
 
   const refreshUser = useCallback(async () => {
+    if (isDemoMode()) {
+      setDemoMode(true);
+      setUser(DEMO_USER);
+      setLoading(false);
+      return DEMO_USER;
+    }
     try {
       await refreshCsrfToken();
       const me = await fetchMe();
@@ -26,6 +57,12 @@ export function AuthProvider({ children }) {
   }, [refreshUser]);
 
   const logout = async () => {
+    if (isDemoMode()) {
+      disableDemoMode();
+      setDemoMode(false);
+      setUser(null);
+      return;
+    }
     try {
       await apiLogout();
     } finally {
@@ -34,8 +71,15 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const enterDemo = useCallback(() => {
+    enableDemoMode();
+    setDemoMode(true);
+    setUser(DEMO_USER);
+    setLoading(false);
+  }, []);
+
   return (
-    <AuthContext.Provider value={{ user, setUser, loading, refreshUser, logout }}>
+    <AuthContext.Provider value={{ user, setUser, loading, refreshUser, logout, demoMode, enterDemo }}>
       {children}
     </AuthContext.Provider>
   );

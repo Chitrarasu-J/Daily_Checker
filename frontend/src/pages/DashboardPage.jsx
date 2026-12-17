@@ -1,12 +1,18 @@
 import { useEffect, useState, useCallback } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useAuth, isDemoMode } from '../context/AuthContext';
 import { listTrackers, listEntries, createTracker, updateTracker, deleteTracker, syncNow } from '../api/client';
 import SettingsModal from '../components/SettingsModal';
 import TrackerModal from '../components/TrackerModal';
 import TrackerCard from '../components/TrackerCard';
+import { DEMO_BANNER_MESSAGE, loadDemoState, saveDemoState, resetDemoState, createDemoState, createDemoTracker, updateDemoTracker, deleteDemoTracker, simulateDemoSync } from '../demo/demoData';
 
 export default function DashboardPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, enterDemo } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const demoRequested = new URLSearchParams(location.search).get('demo') === '1';
+  const demo = demoRequested || isDemoMode();
   const [trackers, setTrackers] = useState([]);
   const [entriesById, setEntriesById] = useState({});
   const [loadingTrackers, setLoadingTrackers] = useState(true);
@@ -18,7 +24,15 @@ export default function DashboardPage() {
   const [editingTracker, setEditingTracker] = useState(null);
   const [activeTab, setActiveTab] = useState('all');
 
+  useEffect(() => {
+    if (demoRequested) {
+      localStorage.setItem('dc_demo_mode', '1');
+      enterDemo();
+    }
+  }, [demoRequested, enterDemo]);
+
   const loadEntriesFor = useCallback(async (trackerList) => {
+    if (demo) return;
     const nextLoading = {};
     trackerList.forEach((t) => { nextLoading[t.id] = true; });
     setLoadingEntries((prev) => ({ ...prev, ...nextLoading }));
@@ -44,11 +58,17 @@ export default function DashboardPage() {
       trackerList.forEach((t) => { next[t.id] = false; });
       return next;
     });
-  }, []);
+  }, [demo]);
 
   const loadTrackers = useCallback(async () => {
     setLoadingTrackers(true);
     try {
+      if (demo) {
+        const state = loadDemoState();
+        setTrackers(state.trackers);
+        setEntriesById(state.entriesById || {});
+        return;
+      }
       const data = await listTrackers();
       setTrackers(data);
       if (data.length > 0) {
@@ -59,7 +79,7 @@ export default function DashboardPage() {
     } finally {
       setLoadingTrackers(false);
     }
-  }, [loadEntriesFor]);
+  }, [demo, loadEntriesFor]);
 
   useEffect(() => {
     loadTrackers();
@@ -67,19 +87,34 @@ export default function DashboardPage() {
 
   // Prompt first-time setup if Gemini not connected
   useEffect(() => {
-    if (user && !user.geminiConnected) {
+    if (!demo && user && !user.geminiConnected) {
       const seen = sessionStorage.getItem('dc_settings_prompted');
       if (!seen) {
         setShowSettings(true);
         sessionStorage.setItem('dc_settings_prompted', '1');
       }
     }
-  }, [user]);
+  }, [demo, user]);
 
   const handleSync = async () => {
     setSyncing(true);
     setSyncMsg(null);
     try {
+      if (demo) {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const state = loadDemoState();
+        const { next, added, targetName } = simulateDemoSync(state);
+        saveDemoState(next);
+        setTrackers(next.trackers);
+        setEntriesById(next.entriesById);
+        setSyncMsg({
+          type: 'success',
+          text: added > 0
+            ? `Demo sync complete · ${added} sample entr${added === 1 ? 'y' : 'ies'} added to ${targetName}. (No real Gmail/Gemini call.)`
+            : 'Demo sync complete · no tracker tables to update.'
+        });
+        return;
+      }
       const result = await syncNow();
       setSyncMsg({
         type: 'success',
@@ -105,6 +140,16 @@ export default function DashboardPage() {
   };
 
   const handleSaveTracker = async (payload) => {
+    if (demo) {
+      const state = loadDemoState();
+      const next = editingTracker
+        ? updateDemoTracker(state, editingTracker.id, payload)
+        : createDemoTracker(state, payload).next;
+      saveDemoState(next);
+      setTrackers(next.trackers);
+      setEntriesById(next.entriesById);
+      return;
+    }
     if (editingTracker) {
       await updateTracker(editingTracker.id, payload);
     } else {
@@ -114,6 +159,14 @@ export default function DashboardPage() {
   };
 
   const handleDelete = async (id) => {
+    if (demo) {
+      const next = deleteDemoTracker(loadDemoState(), id);
+      saveDemoState(next);
+      setTrackers(next.trackers);
+      setEntriesById(next.entriesById);
+      if (activeTab === String(id)) setActiveTab('all');
+      return;
+    }
     await deleteTracker(id);
     setTrackers((prev) => prev.filter((t) => t.id !== id));
     setEntriesById((prev) => {
@@ -122,6 +175,12 @@ export default function DashboardPage() {
       return next;
     });
     if (activeTab === String(id)) setActiveTab('all');
+  };
+
+  const handleExitDemo = async () => {
+    resetDemoState();
+    await logout();
+    navigate('/', { replace: true });
   };
 
   const visibleTrackers = activeTab === 'all'
@@ -166,6 +225,20 @@ export default function DashboardPage() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
+        {demo && (
+          <div className="mb-6 flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700 ring-1 ring-amber-200">
+                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 8v5"/><path d="M12 16h.01"/><path d="M10.3 4.5l-7.4 12.8A2 2 0 0 0 4.6 20h14.8a2 2 0 0 0 1.7-2.7l-7.4-12.8a2 2 0 0 0-3.4 0Z"/></svg>
+              </span>
+              <p><span className="font-semibold">Demo Mode.</span> {DEMO_BANNER_MESSAGE.replace('Demo Mode — ', '')}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button onClick={() => { const next = createDemoState(); saveDemoState(next); setTrackers(next.trackers); setEntriesById(next.entriesById); }} className="btn-ghost text-amber-800 hover:bg-amber-100">Reset sample data</button>
+              <button onClick={handleExitDemo} className="btn-secondary border-amber-300 bg-white text-amber-800 hover:bg-amber-100">Exit Demo</button>
+            </div>
+          </div>
+        )}
         <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-sm font-medium text-brand-700">Welcome back{user?.name ? `, ${user.name.split(' ')[0]}` : ''}</p>
@@ -173,7 +246,7 @@ export default function DashboardPage() {
             <p className="mt-2 text-sm text-muted">
               {trackers.length === 0
                 ? 'Create your first tracker table to start classifying emails.'
-                : `${trackers.length} table${trackers.length === 1 ? '' : 's'} · ${totalEntries} entr${totalEntries === 1 ? 'y' : 'ies'} today · Sync ${user?.syncTime || '07:00'} · Clear ${user?.clearTime || '00:00'} (${user?.timezone || 'Asia/Kolkata'})`}
+                : `${trackers.length} table${trackers.length === 1 ? '' : 's'} · ${totalEntries} entr${totalEntries === 1 ? 'y' : 'ies'} today · ${demo ? 'Sample demo data (local only)' : `Sync ${user?.syncTime || '07:00'} · Clear ${user?.clearTime || '00:00'} (${user?.timezone || 'Asia/Kolkata'})`}`}
             </p>
           </div>
           <div className="flex items-center gap-3">

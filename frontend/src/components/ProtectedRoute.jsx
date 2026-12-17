@@ -1,8 +1,10 @@
-import { Navigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
+import { Navigate, useLocation } from 'react-router-dom';
+import { useAuth, isDemoMode } from '../context/AuthContext';
 
 export default function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
+  const demoRequested = new URLSearchParams(location.search).get('demo') === '1';
 
   if (loading) {
     return (
@@ -15,7 +17,7 @@ export default function ProtectedRoute({ children }) {
     );
   }
 
-  if (!user) {
+  if (!user && !(demoRequested || isDemoMode())) {
     return <Navigate to="/" replace />;
   }
 
