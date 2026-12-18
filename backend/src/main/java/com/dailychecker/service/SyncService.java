@@ -49,11 +49,6 @@ public class SyncService {
 
     @Transactional
     public SyncResultDto syncNow(User user) {
-        String accessToken = resolveAccessToken(user);
-        if (accessToken == null || accessToken.isBlank()) {
-            throw new IllegalArgumentException("Gmail is not connected. Please sign in with Google again.");
-        }
-
         List<TrackerTable> trackers = trackerTableRepository.findAllByUserIdOrderByCreatedAtAsc(user.getId());
         EmailClassifier configured = classifierFactory.getClassifier(user);
         String classifierUsed = configured.name().toUpperCase();
@@ -62,7 +57,41 @@ public class SyncService {
                     "Fetched 0 emails. No trackers configured.");
         }
 
-        List<GmailService.EmailMessage> messages = gmailService.fetchRecentMessages(accessToken);
+        TokenResolution token = resolveAccessToken(user);
+        if (token == null || token.accessToken() == null || token.accessToken().isBlank()) {
+            throw new IllegalArgumentException("Gmail is not connected. Please sign in with Google again.");
+        }
+
+        GmailService.GmailFetchResult fetchResult;
+        boolean retriedAfterRefresh = false;
+        try {
+            fetchResult = gmailService.fetchRecentMessages(token.accessToken());
+        } catch (GmailService.GmailApiException e) {
+            if ((e.getStatusCode() == 401 || e.getStatusCode() == 403) && canRefresh(user)) {
+                log.warn("Gmail API returned {} for userId={}; refreshing access token and retrying once (refreshAttempted=true)", e.getStatusCode(), user.getId());
+                GoogleTokenService.RefreshResult refreshed = googleTokenService.refreshAccessToken(user.getGoogleRefreshToken());
+                persistRefreshTokenIfChanged(user, refreshed.refreshToken());
+                retriedAfterRefresh = true;
+                try {
+                    fetchResult = gmailService.fetchRecentMessages(refreshed.accessToken());
+                } catch (GmailService.GmailApiException retryError) {
+                    log.warn("Gmail API retry after token refresh failed: userId={} status={} refreshAttempted=true", user.getId(), retryError.getStatusCode());
+                    throw new IllegalArgumentException(retryError.getMessage(), retryError);
+                }
+            } else {
+                log.warn("Gmail API request failed: userId={} status={} refreshAttempted=false", user.getId(), e.getStatusCode());
+                throw new IllegalArgumentException(e.getMessage(), e);
+            }
+        }
+
+        if (token.refreshed()) {
+            log.info("Gmail sync used refreshed access token before fetch: userId={}", user.getId());
+        }
+        if (retriedAfterRefresh) {
+            log.info("Gmail sync recovered after 401/403 by refreshing token: userId={}", user.getId());
+        }
+
+        List<GmailService.EmailMessage> messages = fetchResult.messages();
         int rawMatches = 0;
         int entriesSaved = 0;
         int skippedDuplicates = 0;
@@ -117,28 +146,55 @@ public class SyncService {
 
         user.setLastSyncDate(LocalDate.now(ZoneId.of(user.getTimezone())).toString());
         userRepository.save(user);
-        log.info("Sync summary userId={} fetched={} classifiedMatches={} saved={} skippedDuplicates={} classifier={}",
-                user.getId(), messages.size(), rawMatches, entriesSaved, skippedDuplicates, classifierUsed);
-        String message = "Fetched " + messages.size() + " emails → Saved " + entriesSaved + " entries using " + classifierUsed
-                + (skippedDuplicates > 0 ? " (" + skippedDuplicates + " duplicates skipped)" : "")
-                + ".";
-        return new SyncResultDto(messages.size(), classifierUsed, rawMatches, entriesSaved, skippedDuplicates, warning, error, message);
+        log.info("Sync summary userId={} fetched={} listed={} resultSizeEstimate={} messageFetchFailures={} classifiedMatches={} saved={} skippedDuplicates={} classifier={} refreshedBeforeFetch={} retriedAfter401or403={}",
+                user.getId(), messages.size(), fetchResult.listedCount(), fetchResult.resultSizeEstimate(), fetchResult.messageFetchFailures(),
+                rawMatches, entriesSaved, skippedDuplicates, classifierUsed, token.refreshed(), retriedAfterRefresh);
+        StringBuilder message = new StringBuilder();
+        message.append("Fetched ").append(messages.size()).append(" emails ? Saved ").append(entriesSaved)
+                .append(" entries using ").append(classifierUsed);
+        if (skippedDuplicates > 0) message.append(" (").append(skippedDuplicates).append(" duplicates skipped)");
+        message.append(".");
+        if (messages.isEmpty()) {
+            message.append(" (Gmail returned 0 messages for query 'newer_than:7d -in:spam -in:trash'.)");
+        }
+        if (fetchResult.messageFetchFailures() > 0) {
+            message.append(" ").append(fetchResult.messageFetchFailures()).append(" message(s) could not be loaded.");
+        }
+        return new SyncResultDto(messages.size(), classifierUsed, rawMatches, entriesSaved, skippedDuplicates, warning, error, message.toString());
     }
 
-    private String resolveAccessToken(User user) {
+    private TokenResolution resolveAccessToken(User user) {
         try {
             OAuth2AuthorizedClient client = authorizedClientService.loadAuthorizedClient("google", user.getGoogleSub());
             if (client != null && client.getAccessToken() != null) {
                 OAuth2AccessToken token = client.getAccessToken();
                 if (token.getExpiresAt() == null || token.getExpiresAt().isAfter(java.time.Instant.now().plusSeconds(60))) {
-                    return token.getTokenValue();
+                    return new TokenResolution(token.getTokenValue(), false);
                 }
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            log.debug("Authorized client lookup failed for userId={}: {}", user.getId(), e.getMessage());
+        }
 
-        if (user.getGoogleRefreshToken() != null && !user.getGoogleRefreshToken().isBlank()) {
-            return googleTokenService.refreshAccessToken(user.getGoogleRefreshToken());
+        if (canRefresh(user)) {
+            GoogleTokenService.RefreshResult refreshed = googleTokenService.refreshAccessToken(user.getGoogleRefreshToken());
+            persistRefreshTokenIfChanged(user, refreshed.refreshToken());
+            return new TokenResolution(refreshed.accessToken(), true);
         }
         return null;
     }
+
+    private boolean canRefresh(User user) {
+        return user.getGoogleRefreshToken() != null && !user.getGoogleRefreshToken().isBlank();
+    }
+
+    private void persistRefreshTokenIfChanged(User user, String newRefreshToken) {
+        if (newRefreshToken != null && !newRefreshToken.isBlank() && !newRefreshToken.equals(user.getGoogleRefreshToken())) {
+            user.setGoogleRefreshToken(newRefreshToken);
+            userRepository.save(user);
+            log.info("Stored rotated Google refresh token for userId={}", user.getId());
+        }
+    }
+
+    private record TokenResolution(String accessToken, boolean refreshed) {}
 }

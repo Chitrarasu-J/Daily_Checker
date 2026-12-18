@@ -16,6 +16,27 @@ const TIMEZONES = [
   'Australia/Sydney',
 ];
 
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+
+function splitTime(value, fallback) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value || '');
+  if (m) return { hour: m[1], minute: m[2] };
+  const f = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(fallback);
+  return { hour: f[1], minute: f[2] };
+}
+
+function formatTimeLabel(hhmm) {
+  const { hour: hh, minute } = splitTime(hhmm, '00:00');
+  const hour = Number(hh);
+  const suffix = hour >= 12 ? 'PM' : 'AM';
+  const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+  const label = `${hour12}:${minute} ${suffix}`;
+  if (hour === 0 && minute === '00') return `00:00 (${label} - Midnight)`;
+  if (hour === 12 && minute === '00') return `12:00 (${label} - Noon)`;
+  return `${hh}:${minute} (${label})`;
+}
+
 export default function SettingsModal({ open, onClose }) {
   const { user, refreshUser } = useAuth();
   const [apiKey, setApiKey] = useState('');
@@ -137,14 +158,20 @@ export default function SettingsModal({ open, onClose }) {
             <h3 className="text-sm font-semibold text-ink">Daily schedule</h3>
             <p className="mt-1 text-sm text-muted">Choose when to sync emails and when to clear the previous day's entries (in your timezone).</p>
             <form onSubmit={handleSaveSchedule} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label className="label" htmlFor="syncTime">Daily sync time</label>
-                <input id="syncTime" type="time" className="input" value={syncTime} onChange={(e) => setSyncTime(e.target.value)} required />
-              </div>
-              <div>
-                <label className="label" htmlFor="clearTime">Daily auto-clear time</label>
-                <input id="clearTime" type="time" className="input" value={clearTime} onChange={(e) => setClearTime(e.target.value)} required />
-              </div>
+              <TimeField
+                idPrefix="syncTime"
+                label="Daily sync time"
+                value={syncTime}
+                onChange={setSyncTime}
+                hint="When Daily Checker fetches and classifies recent Gmail."
+              />
+              <TimeField
+                idPrefix="clearTime"
+                label="Daily auto-clear time"
+                value={clearTime}
+                onChange={setClearTime}
+                hint="When yesterday's entries are cleared."
+              />
               <div>
                 <label className="label" htmlFor="timezone">Timezone</label>
                 <select id="timezone" className="input" value={timezone} onChange={(e) => setTimezone(e.target.value)}>
@@ -152,9 +179,10 @@ export default function SettingsModal({ open, onClose }) {
                     <option key={tz} value={tz}>{tz}</option>
                   ))}
                 </select>
+                <p className="mt-2 text-xs text-muted">Schedule uses this timezone.</p>
               </div>
               <div className="sm:col-span-3 flex items-center justify-between gap-4 pt-1">
-                <p className="text-xs text-muted">Sync fetches the last 24 hours of Gmail and classifies them into your tables.</p>
+                <p className="text-xs text-muted">Sync fetches the last 7 days of Gmail (excluding Spam/Trash) and classifies them into your tables.</p>
                 <button type="submit" className="btn-primary" disabled={savingSchedule}>
                   {savingSchedule ? 'Saving...' : 'Save schedule'}
                 </button>
@@ -194,6 +222,41 @@ function MessageBanner({ type, text }) {
   return (
     <div className={`mt-3 rounded-lg px-3 py-2 text-sm ring-1 ${styles}`}>
       {text}
+    </div>
+  );
+}
+
+function TimeField({ idPrefix, label, value, onChange, hint }) {
+  const { hour, minute } = splitTime(value, '00:00');
+  return (
+    <div>
+      <label className="label" htmlFor={`${idPrefix}-hour`}>{label}</label>
+      <div className="grid grid-cols-2 gap-2">
+        <select
+          id={`${idPrefix}-hour`}
+          className="input"
+          value={hour}
+          onChange={(e) => onChange(`${e.target.value}:${minute}`)}
+          aria-label={`${label} hour`}
+        >
+          {HOUR_OPTIONS.map((h) => (
+            <option key={h} value={h}>{h}</option>
+          ))}
+        </select>
+        <select
+          id={`${idPrefix}-minute`}
+          className="input"
+          value={minute}
+          onChange={(e) => onChange(`${hour}:${e.target.value}`)}
+          aria-label={`${label} minute`}
+        >
+          {MINUTE_OPTIONS.map((m) => (
+            <option key={m} value={m}>{m}</option>
+          ))}
+        </select>
+      </div>
+      <p className="mt-2 text-xs text-muted">{formatTimeLabel(`${hour}:${minute}`)}</p>
+      <p className="mt-1 text-[11px] text-slate-400">{hint} (24-hour saved as {hour}:{minute})</p>
     </div>
   );
 }

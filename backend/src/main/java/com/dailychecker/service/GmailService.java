@@ -5,13 +5,19 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 @Service
 public class GmailService {
+    private static final Logger log = LoggerFactory.getLogger(GmailService.class);
     private static final String BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+    private static final String LIST_QUERY = "newer_than:7d -in:spam -in:trash";
+
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
 
@@ -20,34 +26,67 @@ public class GmailService {
         this.objectMapper = objectMapper;
     }
 
-    public List<EmailMessage> fetchRecentMessages(String accessToken) {
+    public GmailFetchResult fetchRecentMessages(String accessToken) {
         List<EmailMessage> result = new ArrayList<>();
-        String listUri = BASE + "/messages?q=newer_than:3d%20-label:spam%20-label:trash&maxResults=50";
         String nextPageToken = null;
         int pages = 0;
+        Integer lastResultSizeEstimate = null;
+        int listedCount = 0;
+        int messageFetchFailures = 0;
         try {
             do {
-                String uri = nextPageToken == null ? listUri : listUri + "&pageToken=" + nextPageToken;
-                String listBody = restClient.get().uri(uri)
+                String pageToken = nextPageToken;
+                String listBody = restClient.get()
+                        .uri(uriBuilder -> {
+                            var b = uriBuilder.path("/gmail/v1/users/me/messages")
+                                    .queryParam("q", LIST_QUERY)
+                                    .queryParam("maxResults", 25);
+                            if (pageToken != null && !pageToken.isBlank()) b.queryParam("pageToken", pageToken);
+                            return b.build();
+                        })
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
-                        .retrieve().body(String.class);
+                        .retrieve()
+                        .body(String.class);
+
                 JsonNode listJson = objectMapper.readTree(safeJson(listBody));
+                lastResultSizeEstimate = listJson.has("resultSizeEstimate") ? listJson.path("resultSizeEstimate").asInt() : null;
                 JsonNode messages = listJson.path("messages");
+                int pageCount = messages.isArray() ? messages.size() : 0;
+                listedCount += pageCount;
+                log.info("Gmail list page fetched: http=200 page={} pageMessageCount={} resultSizeEstimate={} nextPageTokenPresent={}",
+                        pages + 1, pageCount, lastResultSizeEstimate, listJson.hasNonNull("nextPageToken"));
+
                 if (messages.isArray()) {
                     for (JsonNode m : messages) {
                         String id = m.path("id").asText(null);
-                        if (id == null) continue;
+                        if (id == null || id.isBlank()) continue;
                         EmailMessage msg = fetchMessage(accessToken, id);
-                        if (msg != null) result.add(msg);
+                        if (msg != null) {
+                            result.add(msg);
+                        } else {
+                            messageFetchFailures++;
+                        }
                     }
                 }
                 nextPageToken = listJson.hasNonNull("nextPageToken") ? listJson.get("nextPageToken").asText() : null;
                 pages++;
             } while (nextPageToken != null && pages < 3);
+        } catch (RestClientResponseException e) {
+            String body = safeBody(e.getResponseBodyAsString());
+            log.warn("Gmail list request failed: httpStatus={} response={}", e.getStatusCode().value(), body);
+            throw new GmailApiException(e.getStatusCode().value(),
+                    "Gmail API error (HTTP " + e.getStatusCode().value() + "): " + body, e);
+        } catch (GmailApiException e) {
+            throw e;
         } catch (Exception e) {
+            log.warn("Gmail list request failed: reason={}", e.getMessage());
             throw new IllegalArgumentException("Failed to fetch Gmail messages: " + e.getMessage(), e);
         }
-        return result;
+
+        if (messageFetchFailures > 0) {
+            log.warn("Gmail message fetch completed with partial failures: listed={} fetched={} failed={}", listedCount, result.size(), messageFetchFailures);
+        }
+        return new GmailFetchResult(result, lastResultSizeEstimate, listedCount, messageFetchFailures);
     }
 
     private EmailMessage fetchMessage(String accessToken, String id) {
@@ -70,7 +109,11 @@ public class GmailService {
             Instant receivedAt = parseDate(root.path("internalDate").asText(null));
             String mailLink = "https://mail.google.com/mail/u/0/#all/" + threadId;
             return new EmailMessage(messageId, threadId, from, subject, snippet, mailLink, receivedAt);
+        } catch (RestClientResponseException e) {
+            log.warn("Gmail message fetch failed: httpStatus={} messageId={}", e.getStatusCode().value(), id);
+            return null;
         } catch (Exception e) {
+            log.warn("Gmail message fetch failed: messageId={} reason={}", id, e.getMessage());
             return null;
         }
     }
@@ -86,6 +129,23 @@ public class GmailService {
 
     private String safeJson(String body) { return body == null ? "{}" : body; }
 
+    private String safeBody(String body) {
+        if (body == null || body.isBlank()) return "empty response";
+        String trimmed = body.replaceAll("\\s+", " ").trim();
+        return trimmed.length() > 300 ? trimmed.substring(0, 300) + "..." : trimmed;
+    }
+
     public record EmailMessage(String messageId, String threadId, String from, String subject, String snippet,
                                String mailLink, Instant receivedAt) { }
+
+    public record GmailFetchResult(List<EmailMessage> messages, Integer resultSizeEstimate, int listedCount, int messageFetchFailures) { }
+
+    public static class GmailApiException extends RuntimeException {
+        private final int statusCode;
+        public GmailApiException(int statusCode, String message, Throwable cause) {
+            super(message, cause);
+            this.statusCode = statusCode;
+        }
+        public int getStatusCode() { return statusCode; }
+    }
 }

@@ -7,6 +7,19 @@ import TrackerModal from '../components/TrackerModal';
 import TrackerCard from '../components/TrackerCard';
 import { DEMO_BANNER_MESSAGE, loadDemoState, saveDemoState, resetDemoState, createDemoState, createDemoTracker, updateDemoTracker, deleteDemoTracker, simulateDemoSync } from '../demo/demoData';
 
+function formatTimeLabel(hhmm) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm || '');
+  if (!m) return hhmm || '--:--';
+  const hour = Number(m[1]);
+  const minute = m[2];
+  const suffix = hour >= 12 ? 'PM' : 'AM';
+  const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+  const label = `${hour12}:${minute} ${suffix}`;
+  if (hour === 0 && minute === '00') return `00:00 (${label} - Midnight)`;
+  if (hour === 12 && minute === '00') return `12:00 (${label} - Noon)`;
+  return `${m[1]}:${minute} (${label})`;
+}
+
 export default function DashboardPage() {
   const { user, logout, enterDemo } = useAuth();
   const location = useLocation();
@@ -115,17 +128,13 @@ export default function DashboardPage() {
         });
         return;
       }
-      const result = await syncNow();
-      const parts = [
-        `Fetched ${result.emailsFetched ?? 0} emails`,
-        `Saved ${result.entriesSaved ?? 0} entries`,
-        `using ${result.classifierUsed || 'classifier'}`,
-      ];
-      if ((result.skippedDuplicates ?? 0) > 0) parts.push(`${result.skippedDuplicates} duplicates skipped`);
-      const detail = result.error || result.warning;
+            const result = await syncNow();
+      const base = result.message || `Fetched ${result.emailsFetched ?? 0} emails. Saved ${result.entriesSaved ?? 0} entries using ${result.classifierUsed || 'classifier'}.`;
+      const detail = [result.warning, result.error].filter(Boolean).join(' ');
+      const text = detail && !base.includes(detail) ? `${base} ${detail}` : base;
       setSyncMsg({
         type: result.error ? 'error' : (result.warning ? 'warning' : 'success'),
-        text: `${parts.join(' · ')}.${detail ? ` ${detail}` : ''}`,
+        text,
       });
       await loadTrackers();
     } catch (err) {
@@ -287,7 +296,7 @@ export default function DashboardPage() {
             ok={user?.gmailConnected}
             okText="Connected (read-only)"
             badText="Not connected"
-            hint="Used to fetch your last 24h emails."
+            hint="Fetches recent Gmail (last 7 days, excl. spam/trash)."
           />
           <StatusCard
             label="Gemini classifier"
