@@ -39,12 +39,13 @@ public class GmailService {
         try {
             do {
                 String pageToken = nextPageToken;
-                java.net.URI listUri = UriComponentsBuilder.fromHttpUrl(LIST_URL)
+                UriComponentsBuilder listUriBuilder = UriComponentsBuilder.fromHttpUrl(LIST_URL)
                         .queryParam("q", LIST_QUERY)
-                        .queryParam("maxResults", MAX_RESULTS)
-                        .queryParam("pageToken", (pageToken != null && !pageToken.isBlank()) ? pageToken : null)
-                        .build(true)
-                        .toUri();
+                        .queryParam("maxResults", MAX_RESULTS);
+                if (pageToken != null && !pageToken.isBlank()) {
+                    listUriBuilder.queryParam("pageToken", pageToken);
+                }
+                java.net.URI listUri = listUriBuilder.encode().build().toUri();
                 String listBody = restClient.get()
                         .uri(listUri)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
