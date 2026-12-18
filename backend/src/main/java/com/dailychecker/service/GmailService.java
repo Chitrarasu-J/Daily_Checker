@@ -19,7 +19,8 @@ public class GmailService {
     private static final String BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
     private static final String LIST_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
     private static final String LIST_QUERY = "newer_than:7d -in:spam -in:trash";
-    private static final int MAX_RESULTS = 25;
+    private static final int MAX_RESULTS = 60;
+    private static final int MAX_TOTAL_MESSAGES = 60;
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
@@ -74,7 +75,7 @@ public class GmailService {
                 }
                 nextPageToken = listJson.hasNonNull("nextPageToken") ? listJson.get("nextPageToken").asText() : null;
                 pages++;
-            } while (nextPageToken != null && pages < 3);
+            } while (nextPageToken != null && pages < 3 && result.size() < MAX_TOTAL_MESSAGES);
         } catch (RestClientResponseException e) {
             String body = safeBody(e.getResponseBodyAsString());
             log.warn("Gmail list request failed: httpStatus={} response={}", e.getStatusCode().value(), body);
@@ -87,8 +88,11 @@ public class GmailService {
             throw new IllegalArgumentException("Failed to fetch Gmail messages: " + e.getMessage(), e);
         }
 
+        if (result.size() > MAX_TOTAL_MESSAGES) {
+            result = new ArrayList<>(result.subList(0, MAX_TOTAL_MESSAGES));
+        }
         if (messageFetchFailures > 0) {
-            log.warn("Gmail message fetch completed with partial failures: listed={} fetched={} failed={}", listedCount, result.size(), messageFetchFailures);
+            log.warn("Gmail message fetch completed with partial failures: listed={} fetched={} failed={} cappedTo={}", listedCount, result.size(), messageFetchFailures, MAX_TOTAL_MESSAGES);
         }
         return new GmailFetchResult(result, lastResultSizeEstimate, listedCount, messageFetchFailures);
     }

@@ -98,15 +98,46 @@ public class SyncService {
         String warning = null;
         String error = null;
 
-        for (GmailService.EmailMessage msg : messages) {
-            for (TrackerTable tracker : trackers) {
+        for (TrackerTable tracker : trackers) {
+            List<GmailService.EmailMessage> pending = new java.util.ArrayList<>();
+            for (GmailService.EmailMessage msg : messages) {
                 if (emailEntryRepository.existsByTrackerTableIdAndEmailMessageId(tracker.getId(), msg.messageId())) {
                     skippedDuplicates++;
                     continue;
                 }
+                pending.add(msg);
+            }
+            if (pending.isEmpty()) continue;
+
+            Map<String, Map<String, Object>> batchResults = new java.util.LinkedHashMap<>();
+            boolean usedBatch = false;
+            if ("gemini".equals(configured.name()) && configured instanceof GeminiEmailClassifier gemini) {
+                try {
+                    batchResults = gemini.classifyBatch(tracker, pending, user.getGeminiApiKey());
+                    usedBatch = true;
+                } catch (Exception e) {
+                    String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    log.warn("Gemini batch classification failed for user {} tracker {}: {}", user.getId(), tracker.getId(), reason);
+                    warning = "Gemini classification failed for some emails; used rule-based fallback. " + reason;
+                }
+            }
+
+            for (GmailService.EmailMessage msg : pending) {
                 Map<String, Object> data = null;
                 try {
-                    data = configured.classifyAndExtract(tracker, msg, user.getGeminiApiKey());
+                    if (usedBatch) {
+                        data = batchResults.get(msg.messageId());
+                    } else if ("gemini".equals(configured.name())) {
+                        try {
+                            data = classifierFactory.getRuleBased().classifyAndExtract(tracker, msg, null);
+                            classifierUsed = "RULE_BASED";
+                        } catch (Exception fallbackError) {
+                            error = "Classifier failed: " + (fallbackError.getMessage() == null ? fallbackError.getClass().getSimpleName() : fallbackError.getMessage());
+                            continue;
+                        }
+                    } else {
+                        data = configured.classifyAndExtract(tracker, msg, user.getGeminiApiKey());
+                    }
                 } catch (Exception e) {
                     String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     log.warn("Classifier failed for user {} tracker {}: {}", user.getId(), tracker.getId(), reason);
