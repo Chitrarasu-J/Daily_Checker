@@ -37,8 +37,12 @@ public class GoogleTokenService {
             form.add("refresh_token", refreshToken);
             form.add("grant_type", "refresh_token");
 
+            java.net.URI tokenUri = org.springframework.web.util.UriComponentsBuilder
+                    .fromHttpUrl("https://oauth2.googleapis.com/token")
+                    .build(true)
+                    .toUri();
             String body = restClient.post()
-                    .uri("https://oauth2.googleapis.com/token")
+                    .uri(tokenUri)
                     .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                     .body(form)
                     .retrieve()

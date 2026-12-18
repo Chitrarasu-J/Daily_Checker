@@ -25,8 +25,9 @@ public class GeminiClientService {
     public void verifyApiKey(String apiKey) {
         String key = sanitizeApiKey(apiKey);
         try {
+            java.net.URI uri = org.springframework.web.util.UriComponentsBuilder.fromHttpUrl(MODELS_ENDPOINT).build(true).toUri();
             restClient.get()
-                    .uri(MODELS_ENDPOINT)
+                    .uri(uri)
                     .header("x-goog-api-key", key)
                     .retrieve()
                     .toBodilessEntity();
@@ -49,8 +50,9 @@ public class GeminiClientService {
             if (jsonMode) {
                 body.put("generationConfig", Map.of("responseMimeType", "application/json"));
             }
+            java.net.URI uri = org.springframework.web.util.UriComponentsBuilder.fromHttpUrl(GENERATE_ENDPOINT).build(true).toUri();
             String response = restClient.post()
-                    .uri(GENERATE_ENDPOINT)
+                    .uri(uri)
                     .header("x-goog-api-key", key)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)

@@ -11,12 +11,15 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.util.UriComponentsBuilder;
 
 @Service
 public class GmailService {
     private static final Logger log = LoggerFactory.getLogger(GmailService.class);
     private static final String BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+    private static final String LIST_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
     private static final String LIST_QUERY = "newer_than:7d -in:spam -in:trash";
+    private static final int MAX_RESULTS = 25;
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
@@ -36,14 +39,14 @@ public class GmailService {
         try {
             do {
                 String pageToken = nextPageToken;
+                java.net.URI listUri = UriComponentsBuilder.fromHttpUrl(LIST_URL)
+                        .queryParam("q", LIST_QUERY)
+                        .queryParam("maxResults", MAX_RESULTS)
+                        .queryParam("pageToken", (pageToken != null && !pageToken.isBlank()) ? pageToken : null)
+                        .build(true)
+                        .toUri();
                 String listBody = restClient.get()
-                        .uri(uriBuilder -> {
-                            var b = uriBuilder.path("/gmail/v1/users/me/messages")
-                                    .queryParam("q", LIST_QUERY)
-                                    .queryParam("maxResults", 25);
-                            if (pageToken != null && !pageToken.isBlank()) b.queryParam("pageToken", pageToken);
-                            return b.build();
-                        })
+                        .uri(listUri)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
                         .retrieve()
                         .body(String.class);
@@ -91,8 +94,14 @@ public class GmailService {
 
     private EmailMessage fetchMessage(String accessToken, String id) {
         try {
+            java.net.URI messageUri = UriComponentsBuilder.fromHttpUrl(BASE + "/messages/{id}")
+                    .queryParam("format", "metadata")
+                    .queryParam("metadataHeaders", "From", "Subject", "Date")
+                    .buildAndExpand(id)
+                    .encode()
+                    .toUri();
             String body = restClient.get()
-                    .uri(BASE + "/messages/{id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date", id)
+                    .uri(messageUri)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
                     .retrieve().body(String.class);
             JsonNode root = objectMapper.readTree(safeJson(body));
