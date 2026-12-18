@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -12,14 +13,19 @@ import org.springframework.web.client.RestClientResponseException;
 
 @Service
 public class GeminiClientService {
-    private static final String MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
-    private static final String GENERATE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+    private static final String BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+    private static final String MODELS_ENDPOINT = BASE_URL + "/models";
+    private static final String DEFAULT_MODEL = "gemini-3.5-flash-lite";
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private final String generateEndpoint;
 
-    public GeminiClientService(RestClient restClient, ObjectMapper objectMapper) {
+    public GeminiClientService(RestClient restClient, ObjectMapper objectMapper,
+                               @Value("${GEMINI_MODEL:gemini-3.5-flash-lite}") String model) {
         this.restClient = restClient;
         this.objectMapper = objectMapper;
+        String resolvedModel = (model == null || model.isBlank()) ? DEFAULT_MODEL : model.trim();
+        this.generateEndpoint = BASE_URL + "/models/" + resolvedModel + ":generateContent";
     }
 
     public void verifyApiKey(String apiKey) {
@@ -50,7 +56,7 @@ public class GeminiClientService {
             if (jsonMode) {
                 body.put("generationConfig", Map.of("responseMimeType", "application/json"));
             }
-            java.net.URI uri = org.springframework.web.util.UriComponentsBuilder.fromHttpUrl(GENERATE_ENDPOINT).build(true).toUri();
+            java.net.URI uri = org.springframework.web.util.UriComponentsBuilder.fromHttpUrl(generateEndpoint).build(true).toUri();
             String response = restClient.post()
                     .uri(uri)
                     .header("x-goog-api-key", key)
