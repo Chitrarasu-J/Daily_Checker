@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -19,8 +22,9 @@ public class GmailService {
     private static final String BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
     private static final String LIST_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
     private static final String LIST_QUERY = "newer_than:7d -in:spam -in:trash";
-    private static final int MAX_RESULTS = 60;
-    private static final int MAX_TOTAL_MESSAGES = 60;
+    private static final int MAX_RESULTS = 90;
+    private static final int MAX_TOTAL_MESSAGES = 90;
+    private static final int MESSAGE_FETCH_PARALLELISM = 5;
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
@@ -37,6 +41,10 @@ public class GmailService {
         Integer lastResultSizeEstimate = null;
         int listedCount = 0;
         int messageFetchFailures = 0;
+        // Capture token once before spawning parallel workers so a refresh/expiry decision is made once by caller,
+        // and workers never trigger token refresh independently.
+        final String tokenForFetch = accessToken;
+        ExecutorService executor = Executors.newFixedThreadPool(MESSAGE_FETCH_PARALLELISM);
         try {
             do {
                 String pageToken = nextPageToken;
@@ -49,7 +57,7 @@ public class GmailService {
                 java.net.URI listUri = listUriBuilder.encode().build().toUri();
                 String listBody = restClient.get()
                         .uri(listUri)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenForFetch)
                         .retrieve()
                         .body(String.class);
 
@@ -62,14 +70,27 @@ public class GmailService {
                         pages + 1, pageCount, lastResultSizeEstimate, listJson.hasNonNull("nextPageToken"));
 
                 if (messages.isArray()) {
+                    List<String> ids = new ArrayList<>();
                     for (JsonNode m : messages) {
                         String id = m.path("id").asText(null);
                         if (id == null || id.isBlank()) continue;
-                        EmailMessage msg = fetchMessage(accessToken, id);
-                        if (msg != null) {
-                            result.add(msg);
-                        } else {
+                        ids.add(id);
+                    }
+                    List<CompletableFuture<EmailMessage>> futures = new ArrayList<>(ids.size());
+                    for (String id : ids) {
+                        futures.add(CompletableFuture.supplyAsync(() -> fetchMessage(tokenForFetch, id), executor));
+                    }
+                    for (CompletableFuture<EmailMessage> future : futures) {
+                        try {
+                            EmailMessage msg = future.join();
+                            if (msg != null) {
+                                result.add(msg);
+                            } else {
+                                messageFetchFailures++;
+                            }
+                        } catch (Exception e) {
                             messageFetchFailures++;
+                            log.warn("Gmail message fetch failed during parallel join: reason={}", e.getClass().getSimpleName());
                         }
                     }
                 }
@@ -86,6 +107,8 @@ public class GmailService {
         } catch (Exception e) {
             log.warn("Gmail list request failed: reason={}", e.getMessage());
             throw new IllegalArgumentException("Failed to fetch Gmail messages: " + e.getMessage(), e);
+        } finally {
+            executor.shutdown();
         }
 
         if (result.size() > MAX_TOTAL_MESSAGES) {
