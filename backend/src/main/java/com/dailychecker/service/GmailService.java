@@ -25,6 +25,8 @@ public class GmailService {
     private static final int MAX_RESULTS = 90;
     private static final int MAX_TOTAL_MESSAGES = 90;
     private static final int MESSAGE_FETCH_PARALLELISM = 5;
+    public static final String INSUFFICIENT_PERMISSIONS_HINT =
+            "Gmail read permission was not granted. Please sign out, remove Daily Checker at myaccount.google.com/permissions, sign in again, and check the 'View your email messages and settings' box.";
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
@@ -100,8 +102,10 @@ public class GmailService {
         } catch (RestClientResponseException e) {
             String body = safeBody(e.getResponseBodyAsString());
             log.warn("Gmail list request failed: httpStatus={} response={}", e.getStatusCode().value(), body);
-            throw new GmailApiException(e.getStatusCode().value(),
-                    "Gmail API error (HTTP " + e.getStatusCode().value() + "): " + body, e);
+            String message = isInsufficientPermissions(e.getStatusCode().value(), body)
+                    ? INSUFFICIENT_PERMISSIONS_HINT
+                    : "Gmail API error (HTTP " + e.getStatusCode().value() + "): " + body;
+            throw new GmailApiException(e.getStatusCode().value(), message, e);
         } catch (GmailApiException e) {
             throw e;
         } catch (Exception e) {
@@ -165,6 +169,14 @@ public class GmailService {
     }
 
     private String safeJson(String body) { return body == null ? "{}" : body; }
+
+    private boolean isInsufficientPermissions(int statusCode, String body) {
+        if (statusCode != 403 || body == null) return false;
+        String lower = body.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("insufficientpermissions")
+                || lower.contains("insufficient authentication scopes")
+                || lower.contains("request had insufficient authentication scopes");
+    }
 
     private String safeBody(String body) {
         if (body == null || body.isBlank()) return "empty response";
