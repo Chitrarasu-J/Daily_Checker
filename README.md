@@ -1,106 +1,91 @@
 # Daily Checker
 
-Automated, domain-isolated email classification and custom tracker dashboard.
+Automated Gmail-to-tracker dashboard: classify incoming job alerts into custom tables with AI or keyword rules, and review everything in one clean view.
 
-- **Backend:** Java 17, Spring Boot 3, Spring Security OAuth2 (Google), JPA/Hibernate, PostgreSQL (Neon)
-- **Frontend:** React (Vite) + Tailwind CSS + Axios
-- **AI:** Bring-your-own Gemini API key (verified before save, stored encrypted) with rule-based fallback
+**Live App:** [https://chitu-daily-checker.netlify.app](https://chitu-daily-checker.netlify.app) — click the one-click **"Try Live Demo"** button on the sign-in screen to explore the dashboard without logging in.
 
-## What it does
-1. Sign in with Google (Gmail read-only, offline access).
-2. Add your Gemini API key (or use keyword fallback).
-3. Create custom tracker tables (name, description, columns, empty message, fallback keywords).
-4. Daily Checker syncs the last 24h of Gmail at your chosen time, classifies emails into your tables, extracts the columns you defined, and dedupes by message ID.
-5. Entries auto-clear at your configured clear time.
+[![Java 17](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.org/projects/jdk/17/)
+[![Spring Boot 3](https://img.shields.io/badge/Spring%20Boot-3-6DB33F.svg)](https://spring.io/projects/spring-boot)
+[![React](https://img.shields.io/badge/React-Vite-61DAFB.svg)](https://react.dev/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-4169E1.svg)](https://neon.tech/)
+[![Render](https://img.shields.io/badge/Deploy-Render-46E3B7.svg)](https://render.com/)
+[![Netlify](https://img.shields.io/badge/Deploy-Netlify-00C7B7.svg)](https://www.netlify.com/)
 
-## Project structure
+## Tech Stack
+- **Backend:** Java 17, Spring Boot 3, Hibernate 6 / Spring Data JPA, Spring Security OAuth2 (Google), Spring Validation
+- **Database:** PostgreSQL on Neon
+- **Frontend:** React (Vite), Tailwind CSS, Axios
+- **AI:** Gemini API (Bring-Your-Own-Key, verified on save, AES-256-GCM encrypted at rest) with deterministic `RULE_BASED` fallback
+- **Infra:** Docker + Render (API), Netlify (SPA), GitHub
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["React (Netlify)"] -->|"HTTPS / REST + session cookie"| API["Spring Boot API (Render)"]
+    API -->|"OAuth2 + Gmail API (read-only)"| GMAIL["Gmail API"]
+    API -->|"BYOK JSON classification"| GEMINI["Gemini API (BYOK)"]
+    API -->|"JPA / Hibernate"| DB[("PostgreSQL (Neon)")]
 ```
-backend/    Spring Boot API (Render/Docker)
-frontend/   React + Vite app (Netlify)
-```
 
-## Backend setup (local)
+## What It Does
+1. Sign in with Google (read-only Gmail scope, offline access for scheduled syncs).
+2. Optionally add your own Gemini API key; without one, keyword rules classify emails.
+3. Define custom tracker tables (name, description, columns, empty message, fallback keywords).
+4. Sync the last 7 days of Gmail manually or on a per-user schedule; classify emails, extract the exact columns you defined, and deduplicate by `emailMessageId`.
+5. Entries auto-clear at the user's configured local time.
+
+## OOPs & Design Patterns Used
+- **Inheritance with `@MappedSuperclass`:** `BaseAuditEntity` centralizes surrogate `id`, `createdAt`, and `updatedAt` lifecycle callbacks (`@PrePersist`, `@PreUpdate`) for all JPA entities.
+- **Strategy pattern:** `EmailClassifier` interface with interchangeable `GeminiEmailClassifier` and `RuleBasedEmailClassifier` implementations chosen per user.
+- **Factory pattern:** `ClassifierFactory` selects the active strategy based on the user's stored Gemini key configuration.
+- **JPA `AttributeConverter`:** `EncryptedStringConverter` transparently encrypts `googleAccessToken`, `googleRefreshToken`, and `geminiApiKey` at rest with AES-256-GCM using `AES_SECRET_KEY`.
+- **DTO encapsulation:** `TrackerDto`, `EmailEntryDto`, `SyncResultDto`, `UserDto`, and `ErrorResponse` keep persistence entities out of the HTTP boundary.
+- **Global exception handling:** `@RestControllerAdvice` in `ApiExceptionHandler` returns consistent `ErrorResponse` payloads across all controllers.
+- **Dependency injection:** constructor-based Spring beans for `GmailService`, `GeminiClientService`, `SyncService`, and `DailySchedulerService`.
+
+## Engineering Highlights
+- **Parallel Gmail fetching with bounded concurrency:** `GmailService` uses `Executors.newFixedThreadPool(5)` with `CompletableFuture.supplyAsync(...)` to fetch message details in parallel while collecting results in deterministic order; a single token snapshot is captured before workers start, individual failures are skipped cleanly (status-only logs), and the executor is always shut down in `finally` to avoid thread leaks on small containers.
+- **Gemini Free Tier friendly batching:** `GeminiEmailClassifier` sends up to 20 emails per request to stay within the 15 RPM limit, with rate-limit (429) and high-demand (503) retries using short pauses before falling back to `RULE_BASED`.
+- **Resilient fallback extraction:** the rule-based classifier fills custom columns such as `JobDetails`/`Details` with readable subject + sender text, extracts HTTP links into URL columns, and populates date columns from `receivedAt`.
+- **Deduplication:** `emailMessageId` backed by a unique repository constraint prevents duplicate tracker entries across repeated syncs.
+- **Token recovery:** expired Google access tokens trigger a single refresh and one retry; HTTP 403 `insufficientPermissions` surfaces an actionable re-consent hint.
+- **Test coverage:** lightweight JUnit 5 unit tests for keyword matching, custom column extraction, URL parsing, and no-match behavior (no network calls or secrets).
+
+## Local Setup
+Copy the environment template and fill in your own values — never commit real credentials.
+
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+```
 
 ### Prerequisites
-- Java 17+
-- Maven 3.9+
-- PostgreSQL (or a Neon database)
+- Java 17+, Maven 3.9+, Node.js 18+
+- PostgreSQL (local or Neon free tier)
 
-### Configure
-1. Copy env template and fill values:
-   ```bash
-   cp backend/.env.example backend/.env
-   ```
-2. Create a Google OAuth 2.0 Web client in [Google Cloud Console](https://console.cloud.google.com/apis/credentials).
-   - Enable **Gmail API**.
-   - Authorized redirect URI: `http://localhost:8080/login/oauth2/code/google`
-   - For production add: `https://<your-render-app>.onrender.com/login/oauth2/code/google`
-3. Export env vars (or use your IDE run config). Minimum:
-   - `DATABASE_URL` (e.g. `jdbc:postgresql://localhost:5432/dailychecker`)
-   - `DB_USERNAME`, `DB_PASSWORD`
-   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-   - `AES_SECRET_KEY` (long random secret, used to encrypt tokens/keys at rest)
-   - `FRONTEND_URL` (`http://localhost:5173` for local)
+### Backend
+Configure `DATABASE_URL`, `DB_USERNAME`, `DB_PASSWORD`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `AES_SECRET_KEY`, and `FRONTEND_URL` in `backend/.env` (see `backend/.env.example`). Create a Google OAuth 2.0 Web client in Google Cloud Console, enable the **Gmail API**, and add `http://localhost:8080/login/oauth2/code/google` as an authorized redirect URI.
 
-### Run
 ```bash
 cd backend
 mvn spring-boot:run
 ```
-API runs on `http://localhost:8080`. Health: `GET /api/health`.
 
-## Frontend setup (local)
+API: `http://localhost:8080` · Health: `GET /api/health` · Unit tests: `mvn test`
+
+### Frontend
+Set `VITE_API_URL=http://localhost:8080` in `frontend/.env`.
+
 ```bash
 cd frontend
 npm install
-cp .env.example .env
 npm run dev
 ```
-App runs on `http://localhost:5173`.
 
-## Key API endpoints
-- `GET /api/health` — health check
-- `GET /api/auth/me` — current user + connection status
-- `PUT /api/settings/schedule` — update sync/clear time + timezone
-- `POST /api/settings/gemini-key` — verify & save Gemini key (encrypted)
-- `GET/POST/PUT/DELETE /api/trackers` — tracker table CRUD
-- `GET /api/trackers/{id}/entries` — entries for a table
-- `POST /api/sync/now` — manual sync for the logged-in user
+App: `http://localhost:5173`
 
-## Deployment
-
-### Backend on Render (Docker)
-1. Push repo to GitHub.
-2. Create a new **Web Service** on Render pointing to `backend/` (Docker).
-3. Set environment variables from `backend/.env.example`:
-   - `DATABASE_URL` = `jdbc:postgresql://<neon-host>/<db>?sslmode=require`
-   - `DB_USERNAME`, `DB_PASSWORD`
-   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-   - `AES_SECRET_KEY`
-   - `FRONTEND_URL` = `https://<your-site>.netlify.app`
-   - `OAUTH2_SUCCESS_URL` = `https://<your-site>.netlify.app/dashboard`
-   - `OAUTH2_FAILURE_URL` = `https://<your-site>.netlify.app/?error=oauth`
-   - `SESSION_COOKIE_SAME_SITE` = `none`
-   - `SESSION_COOKIE_SECURE` = `true`
- 4. Render will build using `backend/Dockerfile`. Health check path: `/api/health`.
-
-### Frontend on Netlify
-1. Create a new Netlify site from the `frontend/` directory.
-2. Build command: `npm run build` — Publish directory: `dist` (also in `netlify.toml`).
-3. Env var: `VITE_API_URL=https://<your-render-app>.onrender.com`
-4. `frontend/netlify.toml` includes the SPA redirect (`/* -> /index.html`).
-
-### Post-deploy Google OAuth
-- Add the production redirect URI in Google Cloud Console:
-  `https://<your-render-app>.onrender.com/login/oauth2/code/google`
-- Ensure the OAuth consent screen includes the Gmail readonly scope.
-
-## Security notes
-- `googleAccessToken`, `googleRefreshToken`, and `geminiApiKey` are encrypted at rest with AES-256-GCM via a JPA `AttributeConverter` (`AES_SECRET_KEY`).
-- Gmail scope is read-only (`gmail.readonly`). The app never sends or modifies email.
-- Never commit real secrets. Use `.env` / platform env vars.
-
-## Notes
-- The scheduler runs every minute and triggers sync/clear when a user's local time matches their configured times (per-user timezone).
-- Gemini classification uses `gemini-2.5-flash` with JSON response mode; if it fails, the sync falls back to rule-based keyword matching for that run.
-- For production behind Render's proxy, session cookies should be secure; Spring is configured with `server.forward-headers-strategy=framework`. If you use cross-site frontend/backend domains, also set `server.servlet.session.cookie.same-site=none` and `server.servlet.session.cookie.secure=true` in production.
+### Deployment Notes
+- **Render (Docker):** build from `backend/Dockerfile`, set the variables from `backend/.env.example`, and point `FRONTEND_URL`, `OAUTH2_SUCCESS_URL`, and `OAUTH2_FAILURE_URL` at the Netlify URL. Enable secure, `SameSite=None` session cookies for cross-site OAuth.
+- **Netlify:** build `frontend/` with `npm run build`, publish `dist`, and set `VITE_API_URL` to the Render service URL. `frontend/netlify.toml` includes the SPA redirect.
+- **Google OAuth:** register `https://<your-render-app>.onrender.com/login/oauth2/code/google` and include the Gmail read-only scope on the consent screen.
