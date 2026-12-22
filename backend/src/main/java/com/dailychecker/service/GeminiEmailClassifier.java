@@ -60,6 +60,15 @@ public class GeminiEmailClassifier implements EmailClassifier {
                     throw retryErr;
                 }
             }
+            if (isServiceUnavailable(e)) {
+                log.warn("Gemini unavailable (503) for tracker {} batchSize={}; pausing 3s then retrying once", tracker.getId(), batch.size());
+                pauseForServiceUnavailable();
+                try {
+                    return classifyBatchOnce(tracker, batch, geminiApiKey);
+                } catch (RuntimeException retryErr) {
+                    throw retryErr;
+                }
+            }
             throw e;
         }
     }
@@ -144,12 +153,31 @@ public class GeminiEmailClassifier implements EmailClassifier {
         }
     }
 
+    private void pauseForServiceUnavailable() {
+        try {
+            Thread.sleep(3000);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private boolean isRateLimit(Throwable t) {
         Throwable cur = t;
         while (cur != null) {
             if (cur instanceof RestClientResponseException r && r.getStatusCode().value() == 429) return true;
             String msg = cur.getMessage();
             if (msg != null && (msg.contains("HTTP 429") || msg.toLowerCase().contains("rate limit"))) return true;
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private boolean isServiceUnavailable(Throwable t) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof RestClientResponseException r && r.getStatusCode().value() == 503) return true;
+            String msg = cur.getMessage();
+            if (msg != null && (msg.contains("HTTP 503") || msg.toLowerCase().contains("service unavailable") || msg.toLowerCase().contains("high demand"))) return true;
             cur = cur.getCause();
         }
         return false;
